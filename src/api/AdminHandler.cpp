@@ -5,6 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <charconv>
 #include <chrono>
 
 namespace bsfchat::id {
@@ -37,6 +39,12 @@ void json_error(httplib::Response& res, int status, const std::string& error) {
     res.set_content(json{{"error", error}}.dump(), "application/json");
 }
 
+std::string trim_ascii(const std::string& s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return s.substr(first, s.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 } // namespace
 
 AdminHandler::AdminHandler(IdentityStore& store, AccountHandler& account_handler, const Config& config)
@@ -62,7 +70,21 @@ bool AdminHandler::require_admin(const httplib::Request& req, httplib::Response&
 void AdminHandler::handle_list_users(const httplib::Request& req, httplib::Response& res) {
     if (!require_admin(req, res)) return;
 
-    auto accounts = store_.list_accounts();
+    // ?limit= (1-100), ?offset= and ?q=. The page used to get the newest 100
+    // accounts with nothing saying there were more, so an older account could
+    // not be found to be disabled.
+    const auto int_param = [&](const char* name, int fallback) {
+        if (!req.has_param(name)) return fallback;
+        const auto text = req.get_param_value(name);
+        int value = 0;
+        auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        return ec == std::errc{} && end == text.data() + text.size() ? value : fallback;
+    };
+    const int limit = std::clamp(int_param("limit", 100), 1, 100);
+    const int offset = std::max(int_param("offset", 0), 0);
+    const auto search = trim_ascii(req.get_param_value("q"));
+
+    auto accounts = store_.list_accounts(limit, offset, search);
     json users = json::array();
     for (const auto& a : accounts) {
         users.push_back({
@@ -78,7 +100,7 @@ void AdminHandler::handle_list_users(const httplib::Request& req, httplib::Respo
         });
     }
 
-    res.set_content(json{{"users", users}}.dump(), "application/json");
+    res.set_content(json{{"users", users}, {"total", store_.count_accounts(search)}}.dump(), "application/json");
 }
 
 void AdminHandler::handle_disable_user(const httplib::Request& req, httplib::Response& res) {

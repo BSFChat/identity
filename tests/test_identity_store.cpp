@@ -3,6 +3,7 @@
 #include "crypto/Secrets.h"
 
 #include <chrono>
+#include <set>
 
 using namespace bsfchat::id;
 
@@ -120,6 +121,35 @@ TEST_F(IdentityStoreTest, ListAccounts) {
 
     auto accounts = store->list_accounts(10, 0);
     EXPECT_EQ(accounts.size(), 5u);
+}
+
+// The admin page pages through every account and can search them: it used to
+// see only the newest 100, with nothing saying there were more.
+TEST_F(IdentityStoreTest, ListAccountsPagesAndSearches) {
+    auto now = now_seconds();
+    for (int i = 0; i < 5; ++i) {
+        Account a;
+        a.id = "uuid-page-" + std::to_string(i);
+        a.username = i == 3 ? "Some_Name" : "user" + std::to_string(i);
+        a.password_hash = "hash";
+        a.created_at = now;  // same second: the id keeps the order stable
+        a.updated_at = now;
+        ASSERT_TRUE(store->create_account(a));
+    }
+
+    EXPECT_EQ(store->count_accounts(), 5);
+    std::set<std::string> seen;
+    for (int offset = 0; offset < 5; offset += 2) {
+        for (const auto& a : store->list_accounts(2, offset)) seen.insert(a.id);
+    }
+    EXPECT_EQ(seen.size(), 5u) << "paging repeated or skipped an account";
+
+    auto found = store->list_accounts(100, 0, "some_");
+    ASSERT_EQ(found.size(), 1u);
+    EXPECT_EQ(found[0].id, "uuid-page-3");
+    EXPECT_EQ(store->count_accounts("some_"), 1);
+    // '%' and '_' are plain characters, not LIKE wildcards.
+    EXPECT_EQ(store->count_accounts("%"), 0);
 }
 
 TEST_F(IdentityStoreTest, AuthCodeFlow) {
