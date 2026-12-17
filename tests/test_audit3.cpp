@@ -480,6 +480,17 @@ TEST_F(Audit3Profile, DisplayNameIsTrimmedAndCannotBeEmpty) {
     EXPECT_EQ(store->get_account_by_id("acct-2")->display_name, "Bob B.");
 }
 
+// The limit is 128 characters, as the message and the form say, not 128
+// bytes: a 100-character Japanese name is 300 bytes.
+TEST_F(Audit3Profile, DisplayNameLimitCountsCharacters) {
+    std::string name;
+    for (int i = 0; i < 100; ++i) name += "\xE5\x90\x8D";  // U+540D
+    auto ok = as_bob(&AccountHandler::handle_update_profile, {{"display_name", name}});
+    EXPECT_EQ(status_of(ok), 200) << ok.body;
+    auto too_long = as_bob(&AccountHandler::handle_update_profile, {{"display_name", std::string(129, 'a')}});
+    EXPECT_EQ(status_of(too_long), 400);
+}
+
 TEST_F(Audit3Profile, EmailUniquenessIgnoresCase) {
     auto res = as_bob(&AccountHandler::handle_update_profile, {{"email", "alice@example.COM"}});
     EXPECT_EQ(status_of(res), 409) << res.body;

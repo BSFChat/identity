@@ -219,9 +219,18 @@ function showSuccess(msg) {
 }
 
 // Signs out (this browser, or everywhere) and goes to the sign-in page,
-// which confirms it.
+// which confirms it. Only when it worked, or the session had already ended
+// (401): after a failure the sessions are still signed in, and saying
+// otherwise is how someone walks away believing a stolen session is gone.
 async function signOut(everywhere) {
-    try { await apiPost('/api/logout', everywhere ? { everywhere: true } : {}); } catch (err) { /* ignore */ }
+    try {
+        await apiPost('/api/logout', everywhere ? { everywhere: true } : {});
+    } catch (err) {
+        if (err.status !== 401) {
+            showError('Could not sign out. ' + err.message);
+            return;
+        }
+    }
     window.location.href = '/login.html?signed_out=' + (everywhere ? 'everywhere' : '1');
 }
 

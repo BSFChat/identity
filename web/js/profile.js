@@ -213,7 +213,7 @@ $('password-form').addEventListener('submit', async (e) => {
 
 // ---- Security tab: 2FA ----
 function hideTwoFactorForms() {
-    ['2fa-disable-form', 'backup-regen-form'].forEach(id => {
+    ['2fa-enable-form', '2fa-disable-form', 'backup-regen-form'].forEach(id => {
         $(id).classList.add('hidden');
         $(id).reset();
     });
@@ -248,7 +248,11 @@ async function load2FAStatus() {
             row.appendChild(actions);
         } else {
             row.appendChild(el('span', 'status-badge disabled', 'Not enabled'));
-            row.appendChild(button('Turn on 2FA', 'btn-primary', setup2FA));
+            row.appendChild(button('Turn on 2FA', 'btn-primary', () => {
+                hideTwoFactorForms();
+                $('2fa-enable-form').classList.remove('hidden');
+                $('2fa-enable-password').focus();
+            }));
         }
         area.replaceChildren(row);
     } catch (err) {
@@ -289,9 +293,12 @@ $('backup-download-btn').addEventListener('click', () => {
 });
 $('backup-done-btn').addEventListener('click', hideBackupCodes);
 
-async function setup2FA() {
+$('2fa-enable-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
     try {
-        const data = await apiPost('/api/user/2fa/setup', {});
+        const data = await apiPost('/api/user/2fa/setup', {
+            password: $('2fa-enable-password').value
+        });
 
         hideTwoFactorForms();
         $('2fa-status-area').classList.add('hidden');
@@ -322,9 +329,10 @@ async function setup2FA() {
         showBackupCodes(data.backup_codes, false);
         $('2fa-verify-code').focus();
     } catch (err) {
-        if (!handleAuthError(err)) showError(err.message, $('two-factor'));
+        if (!handleAuthError(err)) showError(err.message, e.target);
     }
-}
+});
+$('2fa-enable-cancel').addEventListener('click', hideTwoFactorForms);
 
 $('2fa-verify-form').addEventListener('submit', async (e) => {
     e.preventDefault();
