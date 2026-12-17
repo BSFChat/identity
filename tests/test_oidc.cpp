@@ -6,6 +6,8 @@
 #include <nlohmann/json.hpp>
 #include <filesystem>
 #include <chrono>
+#include <fstream>
+#include <iterator>
 
 using namespace bsfchat::id;
 using json = nlohmann::json;
@@ -39,7 +41,49 @@ protected:
 
 TEST_F(OidcTest, KeyManagerGeneratesKeys) {
     EXPECT_FALSE(key_manager->get_public_key().empty());
-    EXPECT_EQ(key_manager->get_key_id(), "bsfchat-id-1");
+    // The RFC 7638 thumbprint: 32 bytes of SHA-256, base64url, unpadded.
+    EXPECT_EQ(key_manager->get_key_id().size(), 43u);
+    EXPECT_NE(key_manager->get_key_id(), KeyManager::kLegacyKeyId);
+}
+
+// A replaced key gets a new kid, so a chat server holding the old JWKS sees an
+// unknown kid and refetches at once instead of failing every sign-in until its
+// six-hourly refresh.
+TEST_F(OidcTest, KeyIdFollowsTheKey) {
+    auto kid_1 = key_manager->get_key_id();
+    EXPECT_EQ(KeyManager(test_keys_dir.string()).get_key_id(), kid_1) << "same key, different kid";
+
+    // Replace the private key and leave the old public.pem behind, as an
+    // operator swapping keys by hand might.
+    auto other_dir = bsfchat::test::unique_temp_dir("bsfchat_id_test_keys_other");
+    std::string other_private;
+    {
+        KeyManager other(other_dir.string());
+        std::ifstream f(other_dir / "private.pem");
+        other_private.assign(std::istreambuf_iterator<char>(f), {});
+        EXPECT_NE(other.get_key_id(), kid_1);
+    }
+    std::filesystem::remove_all(other_dir);
+    {
+        std::ofstream f(test_keys_dir / "private.pem", std::ios::trunc);
+        f << other_private;
+    }
+    KeyManager replaced(test_keys_dir.string());
+    EXPECT_NE(replaced.get_key_id(), kid_1);
+    EXPECT_NE(replaced.get_public_key(), key_manager->get_public_key()) << "stale public.pem published";
+
+    bsfchat::JwtClaims claims;
+    claims.sub = "user-123";
+    claims.iss = "http://localhost:8480";
+    claims.aud = "test-client";
+    claims.iat = now_seconds();
+    claims.exp = claims.iat + 300;
+    auto token = replaced.sign_token(claims);
+    EXPECT_TRUE(bsfchat::jwt_verify(token, replaced.get_public_key(), "http://localhost:8480").has_value());
+
+    // public.pem missing altogether: derived from the private key, not fatal.
+    std::filesystem::remove(test_keys_dir / "public.pem");
+    EXPECT_EQ(KeyManager(test_keys_dir.string()).get_key_id(), replaced.get_key_id());
 }
 
 TEST_F(OidcTest, KeyManagerLoadsExistingKeys) {
@@ -113,11 +157,15 @@ TEST_F(OidcTest, JwksFormat) {
 
     ASSERT_TRUE(jwks.contains("keys"));
     ASSERT_TRUE(jwks["keys"].is_array());
-    ASSERT_EQ(jwks["keys"].size(), 1u);
+    // The key under its thumbprint kid, and the same key under the name every
+    // token carried before, so tokens issued just before an upgrade verify.
+    ASSERT_EQ(jwks["keys"].size(), 2u);
+    EXPECT_EQ(jwks["keys"][1]["kid"], KeyManager::kLegacyKeyId);
+    EXPECT_EQ(jwks["keys"][1]["n"], jwks["keys"][0]["n"]);
 
     auto& key = jwks["keys"][0];
     EXPECT_EQ(key["kty"], "RSA");
-    EXPECT_EQ(key["kid"], "bsfchat-id-1");
+    EXPECT_EQ(key["kid"], key_manager->get_key_id());
     EXPECT_EQ(key["use"], "sig");
     EXPECT_EQ(key["alg"], "RS256");
     EXPECT_TRUE(key.contains("n"));
