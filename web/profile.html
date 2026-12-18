@@ -146,6 +146,19 @@
                         <p class="muted">Loading...</p>
                     </div>
 
+                    <!-- Turn on: the password first, since confirming signs out every other session. -->
+                    <form id="2fa-enable-form" class="subform hidden">
+                        <h3 class="subsection-title">Turn on two-factor authentication</h3>
+                        <div class="form-group">
+                            <label for="2fa-enable-password">Current password</label>
+                            <input type="password" id="2fa-enable-password" autocomplete="current-password" required>
+                        </div>
+                        <div class="btn-row">
+                            <button type="submit" class="btn btn-primary btn-small">Continue</button>
+                            <button type="button" class="btn btn-secondary btn-small" id="2fa-enable-cancel">Cancel</button>
+                        </div>
+                    </form>
+
                     <!-- Turn off: password and a current code, in the page (no prompt()). -->
                     <form id="2fa-disable-form" class="subform hidden">
                         <h3 class="subsection-title">Turn off two-factor authentication</h3>
@@ -293,7 +306,7 @@
                     <form id="add-server-form" class="inline-form">
                         <div class="form-group">
                             <label for="new-server-url">Server address</label>
-                            <input type="url" id="new-server-url" placeholder="https://chat.bsfchat.com"
+                            <input type="text" inputmode="url" id="new-server-url" placeholder="https://chat.bsfchat.com"
                                    maxlength="512" required autocapitalize="none" autocorrect="off" spellcheck="false">
                         </div>
                         <div class="form-group">

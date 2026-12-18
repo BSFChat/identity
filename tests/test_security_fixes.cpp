@@ -830,7 +830,7 @@ TEST_F(SecurityFixTest, EnablingTwoFactorSignsOutOtherSessions) {
     auto other = new_browser_session("acct-1");
 
     httplib::Response sres;
-    accounts->handle_2fa_setup(cookie_request(browser_session, "POST"), sres);
+    accounts->handle_2fa_setup(cookie_json(browser_session, json{{"password", kPassword}}), sres);
     ASSERT_EQ(status_of(sres), 200);
     auto secret = json::parse(sres.body)["secret"].get<std::string>();
     auto code = bsfchat::compute_totp(secret, static_cast<uint64_t>(now_seconds()) / 30);

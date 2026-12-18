@@ -22,6 +22,15 @@
             <h1 class="page-title" id="users-heading">Users</h1>
             <div id="error-msg" class="error hidden" role="alert" aria-live="assertive" tabindex="-1"></div>
 
+            <form id="user-search-form" class="inline-form" role="search">
+                <div class="form-group">
+                    <label for="user-search">Search by username, email or display name</label>
+                    <input type="search" id="user-search" autocapitalize="none" autocorrect="off" spellcheck="false">
+                </div>
+                <button type="submit" class="btn btn-secondary">Search</button>
+            </form>
+            <p id="users-count" class="muted" aria-live="polite"></p>
+
             <div class="table-scroll">
             <table class="data-table" id="users-table">
                 <thead>
@@ -37,6 +46,10 @@
                 <tbody id="users-body">
                 </tbody>
             </table>
+            </div>
+            <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-small hidden" id="users-prev">Previous</button>
+                <button type="button" class="btn btn-secondary btn-small hidden" id="users-next">Next</button>
             </div>
         </section>
 

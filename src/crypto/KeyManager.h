@@ -15,7 +15,8 @@ public:
     // Sign JWT claims and return the encoded token string.
     std::string sign_token(const bsfchat::JwtClaims& claims) const;
 
-    // Get the JWKS (JSON Web Key Set) for the public key.
+    // The key this process signs with, under its own kid and, for now, also
+    // under kLegacyKeyId (see there).
     nlohmann::json get_jwks() const;
 
     // Get the public key in PEM format.
@@ -24,12 +25,20 @@ public:
     // Get the key ID used for signing.
     const std::string& get_key_id() const { return key_id_; }
 
+    // Every key used to be published under this one name, so a chat server
+    // holding the old key saw nothing new after the key was replaced and
+    // refused every sign-in until its 6-hour refresh. The kid is now the
+    // key's RFC 7638 thumbprint. This name stays in the JWKS so a token signed
+    // just before the upgrade (or after a rollback) still finds its key on a
+    // chat server that has refetched.
+    static constexpr const char* kLegacyKeyId = "bsfchat-id-1";
+
 private:
     void load_or_generate(const std::string& keys_path);
 
     std::string private_key_pem_;
     std::string public_key_pem_;
-    std::string key_id_ = "bsfchat-id-1";
+    std::string key_id_;
 };
 
 } // namespace bsfchat::id

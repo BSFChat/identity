@@ -257,7 +257,10 @@ public:
     bool update_account(const Account& account);
     // Never on a deleted account (a tombstone holds no password).
     bool update_password_hash(const std::string& id, const std::string& password_hash);
-    std::vector<Account> list_accounts(int limit = 100, int offset = 0);
+    // Newest first. `search` keeps accounts whose username, email or display
+    // name contains it (ASCII case ignored); empty means all of them.
+    std::vector<Account> list_accounts(int limit = 100, int offset = 0, const std::string& search = "");
+    int64_t count_accounts(const std::string& search = "");
     // Marks the account disabled and, in the same transaction, deletes every
     // credential it holds: browser sessions, access tokens, refresh tokens,
     // pending auth codes, consent requests and 2FA login tokens. False when

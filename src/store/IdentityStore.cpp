@@ -763,17 +763,39 @@ bool IdentityStore::update_password_hash(const std::string& id, const std::strin
     return sqlite3_step(stmt.get()) == SQLITE_DONE && sqlite3_changes(db_) > 0;
 }
 
-std::vector<Account> IdentityStore::list_accounts(int limit, int offset) {
+namespace {
+
+// Matches anything when ?1 is empty. instr(), not LIKE: a '%' or '_' typed
+// into the search is just a character.
+constexpr const char* kAccountSearch =
+    "WHERE (?1 = '' OR instr(lower(username), lower(?1)) > 0 "
+    "OR instr(lower(IFNULL(email, '')), lower(?1)) > 0 "
+    "OR instr(lower(IFNULL(display_name, '')), lower(?1)) > 0) ";
+
+} // namespace
+
+std::vector<Account> IdentityStore::list_accounts(int limit, int offset, const std::string& search) {
     std::lock_guard lock(mutex_);
-    auto stmt = prepare(db_, std::string(kAccountColumns) + "ORDER BY created_at DESC LIMIT ? OFFSET ?");
-    sqlite3_bind_int(stmt.get(), 1, limit);
-    sqlite3_bind_int(stmt.get(), 2, offset);
+    // id breaks ties, so paging neither repeats nor skips accounts created in
+    // the same second.
+    auto stmt = prepare(db_, std::string(kAccountColumns) + kAccountSearch +
+                                 "ORDER BY created_at DESC, id LIMIT ?2 OFFSET ?3");
+    bind_text(stmt.get(), 1, search);
+    sqlite3_bind_int(stmt.get(), 2, limit);
+    sqlite3_bind_int(stmt.get(), 3, offset);
 
     std::vector<Account> accounts;
     while (sqlite3_step(stmt.get()) == SQLITE_ROW) {
         accounts.push_back(read_account_row(stmt.get()));
     }
     return accounts;
+}
+
+int64_t IdentityStore::count_accounts(const std::string& search) {
+    std::lock_guard lock(mutex_);
+    auto stmt = prepare(db_, std::string("SELECT COUNT(*) FROM accounts ") + kAccountSearch);
+    bind_text(stmt.get(), 1, search);
+    return sqlite3_step(stmt.get()) == SQLITE_ROW ? sqlite3_column_int64(stmt.get(), 0) : 0;
 }
 
 int IdentityStore::revoke_credentials_locked(const std::string& account_id, const std::string& keep_hash) {
@@ -1687,61 +1709,59 @@ void IdentityStore::disable_totp(const std::string& account_id) {
 bool IdentityStore::consume_backup_code(const std::string& account_id, const std::string& code) {
     if (code.empty()) return false;
 
-    std::lock_guard lock(mutex_);
-    Transaction txn(db_);
-
-    std::string codes_str;
-    {
-        auto stmt = prepare(db_, "SELECT backup_codes FROM user_totp WHERE account_id = ?");
-        bind_text(stmt.get(), 1, account_id);
-        if (sqlite3_step(stmt.get()) != SQLITE_ROW) {
-            return false;
-        }
-        codes_str = col_text(stmt.get(), 0);
-    }
-
-    auto codes = nlohmann::json::parse(codes_str, nullptr, false);
-    if (codes.is_discarded() || !codes.is_array()) {
-        return false;
-    }
-
-    // Compare against every entry without breaking early, so a wrong code
-    // always costs the same work regardless of position.
     const auto normalized = bsfchat::normalize_backup_code(code);
     const std::string prefix = kNormalizedCodePrefix;
-    size_t match_index = codes.size();
-    for (size_t i = 0; i < codes.size(); ++i) {
-        if (!codes[i].is_string()) continue;
-        auto stored = codes[i].get<std::string>();
-        bool ok = stored.rfind(prefix, 0) == 0
-                      ? verify_password(normalized, stored.substr(prefix.size()))
-                  : stored.rfind("$pbkdf2", 0) == 0
-                      // Issued before audit 3: compared exactly, as printed.
-                      ? verify_password(code, stored)
-                      // Legacy plaintext entry (pre-migration write from an
-                      // older build); still accepted so nobody is locked out.
-                      : constant_time_equals(stored, code);
-        if (ok && match_index == codes.size()) {
-            match_index = i;
+
+    // Up to eight PBKDF2 hashes, so they run without the store mutex: holding
+    // it stalled every other request for each mistyped code. The spent code is
+    // removed only if the list is still the one that was checked; if it
+    // changed meanwhile (another code spent, codes regenerated) the new list
+    // is checked from the start, so one code can never be accepted twice.
+    while (true) {
+        std::string codes_str;
+        {
+            std::lock_guard lock(mutex_);
+            auto stmt = prepare(db_, "SELECT backup_codes FROM user_totp WHERE account_id = ?");
+            bind_text(stmt.get(), 1, account_id);
+            if (sqlite3_step(stmt.get()) != SQLITE_ROW) return false;
+            codes_str = col_text(stmt.get(), 0);
         }
+
+        auto codes = nlohmann::json::parse(codes_str, nullptr, false);
+        if (codes.is_discarded() || !codes.is_array()) return false;
+
+        // Compare against every entry without breaking early, so a wrong code
+        // always costs the same work regardless of position.
+        size_t match_index = codes.size();
+        for (size_t i = 0; i < codes.size(); ++i) {
+            if (!codes[i].is_string()) continue;
+            auto stored = codes[i].get<std::string>();
+            bool ok = stored.rfind(prefix, 0) == 0
+                          ? verify_password(normalized, stored.substr(prefix.size()))
+                      : stored.rfind("$pbkdf2", 0) == 0
+                          // Issued before audit 3: compared exactly, as printed.
+                          ? verify_password(code, stored)
+                          // Legacy plaintext entry (pre-migration write from an
+                          // older build); still accepted so nobody is locked out.
+                          : constant_time_equals(stored, code);
+            if (ok && match_index == codes.size()) {
+                match_index = i;
+            }
+        }
+        if (match_index == codes.size()) return false;
+
+        codes.erase(codes.begin() + static_cast<long>(match_index));
+
+        std::lock_guard lock(mutex_);
+        auto stmt = prepare(db_,
+            "UPDATE user_totp SET backup_codes = ? WHERE account_id = ? AND backup_codes = ?");
+        bind_text(stmt.get(), 1, codes.dump());
+        bind_text(stmt.get(), 2, account_id);
+        bind_text(stmt.get(), 3, codes_str);
+        // A failed write refuses the code rather than accept one not burned.
+        if (sqlite3_step(stmt.get()) != SQLITE_DONE) return false;
+        if (sqlite3_changes(db_) > 0) return true;
     }
-
-    if (match_index == codes.size()) {
-        return false;
-    }
-
-    codes.erase(codes.begin() + static_cast<long>(match_index));
-    auto updated = codes.dump();
-
-    auto update_stmt = prepare(db_, "UPDATE user_totp SET backup_codes = ? WHERE account_id = ?");
-    bind_text(update_stmt.get(), 1, updated);
-    bind_text(update_stmt.get(), 2, account_id);
-    if (sqlite3_step(update_stmt.get()) != SQLITE_DONE || sqlite3_changes(db_) == 0) {
-        return false; // roll back rather than accept a code we failed to burn
-    }
-
-    txn.commit();
-    return true;
 }
 
 // Login tokens

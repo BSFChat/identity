@@ -24,10 +24,34 @@ function handleAdminAuthError(err) {
 // (the server refuses it anyway).
 let myUserId = null;
 
+// One page of the user list. The server sends at most 100 accounts at a time
+// and the total that match, so older accounts are reached by paging or search.
+const USERS_PAGE = 50;
+let usersOffset = 0;
+let usersSearch = '';
+
 async function loadUsers() {
     try {
         if (myUserId === null) myUserId = (await apiGet('/api/profile')).user_id;
-        const data = await apiGet('/api/admin/users');
+        const query = new URLSearchParams({ limit: USERS_PAGE, offset: usersOffset, q: usersSearch });
+        const data = await apiGet('/api/admin/users?' + query);
+        // Older servers send no total and ignore the paging parameters.
+        const total = typeof data.total === 'number' ? data.total : null;
+        if (total !== null && usersOffset > 0 && usersOffset >= total) {
+            usersOffset = Math.max(0, Math.floor((total - 1) / USERS_PAGE) * USERS_PAGE);
+            return loadUsers();
+        }
+        const count = document.getElementById('users-count');
+        if (total === null) {
+            count.textContent = '';
+        } else if (total === 0) {
+            count.textContent = usersSearch ? 'No users match.' : 'No users.';
+        } else {
+            count.textContent = `${usersOffset + 1}\u2013${usersOffset + data.users.length} of ${total}`;
+        }
+        document.getElementById('users-prev').classList.toggle('hidden', total === null || usersOffset === 0);
+        document.getElementById('users-next').classList.toggle(
+            'hidden', total === null || usersOffset + data.users.length >= total);
         const tbody = document.getElementById('users-body');
         tbody.replaceChildren();
         for (const user of data.users) {
@@ -106,6 +130,21 @@ document.getElementById('client-form').addEventListener('submit', async (e) => {
     } catch (err) {
         if (!handleAdminAuthError(err)) showError(err.message, e.target);
     }
+});
+
+document.getElementById('user-search-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    usersSearch = document.getElementById('user-search').value.trim();
+    usersOffset = 0;
+    loadUsers();
+});
+document.getElementById('users-prev').addEventListener('click', () => {
+    usersOffset = Math.max(0, usersOffset - USERS_PAGE);
+    loadUsers();
+});
+document.getElementById('users-next').addEventListener('click', () => {
+    usersOffset += USERS_PAGE;
+    loadUsers();
 });
 
 document.getElementById('logout-btn').addEventListener('click', () => signOut(false));

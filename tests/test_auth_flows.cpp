@@ -1038,9 +1038,7 @@ protected:
 TEST_F(TwoFactorTest, SetupCannotSilentlyDisableEnrolled2fa) {
     ASSERT_TRUE(store->get_totp("acct-1")->enabled);
 
-    httplib::Request req;
-    req.method = "POST";
-    req.remote_addr = "10.0.0.1";
+    auto req = json_request(json{{"password", "correct horse battery"}});
     req.set_header("Cookie", "session=" + browser_session);
     httplib::Response res;
     accounts->handle_2fa_setup(req, res);
@@ -1054,9 +1052,7 @@ TEST_F(TwoFactorTest, SetupCannotSilentlyDisableEnrolled2fa) {
 
 // Enrolling for the first time must still work.
 TEST_F(AuthFlowTest, SetupWorksWhenNo2faIsEnrolled) {
-    httplib::Request req;
-    req.method = "POST";
-    req.remote_addr = "10.0.0.1";
+    auto req = json_request(json{{"password", "correct horse battery"}});
     req.set_header("Cookie", "session=" + browser_session);
     httplib::Response res;
     accounts->handle_2fa_setup(req, res);
@@ -1065,6 +1061,20 @@ TEST_F(AuthFlowTest, SetupWorksWhenNo2faIsEnrolled) {
     auto body = json::parse(res.body);
     EXPECT_FALSE(body.value("secret", "").empty());
     EXPECT_EQ(body["backup_codes"].size(), 8u);
+}
+
+// Enrolling asks for the password: confirming an enrolment signs every other
+// session out, so a session cookie alone (a stolen one, an unlocked browser)
+// could put the thief's authenticator on the account and lock the owner out.
+TEST_F(AuthFlowTest, SetupRequiresThePassword) {
+    for (const auto& body : {json::object(), json{{"password", "wrong password"}}}) {
+        auto req = json_request(body);
+        req.set_header("Cookie", "session=" + browser_session);
+        httplib::Response res;
+        accounts->handle_2fa_setup(req, res);
+        EXPECT_TRUE(status_of(res) == 400 || status_of(res) == 403) << res.body;
+        EXPECT_FALSE(store->get_totp("acct-1").has_value()) << "a secret was stored";
+    }
 }
 
 TEST_F(TwoFactorTest, LoginTokenIsBurnedAfterRepeatedWrongCodes) {

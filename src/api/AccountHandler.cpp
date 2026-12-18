@@ -478,7 +478,7 @@ void AccountHandler::handle_register(const httplib::Request& req, httplib::Respo
     auto ip_key = client_key(req);
     if (!ip_key.empty() && !login_limiter_.allow("register:" + ip_key)) {
         too_many(res, login_limiter_.retry_after("register:" + ip_key),
-                 "Too many accounts were created from your network.");
+                 "Too many sign-up attempts from your network.");
         return;
     }
 
@@ -869,7 +869,11 @@ void AccountHandler::handle_update_profile(const httplib::Request& req, httplib:
         json_error(res, 400, "Display name cannot be empty");
         return;
     }
-    if (display_name.size() > 128) {
+    // Characters, as the message and the form's maxlength say: counted in
+    // bytes, a 43-character Japanese name was "too long".
+    const auto characters = std::count_if(display_name.begin(), display_name.end(),
+                                          [](char c) { return (c & 0xC0) != 0x80; });
+    if (characters > 128) {
         json_error(res, 400, "Display name is too long (at most 128 characters)");
         return;
     }
@@ -1194,7 +1198,7 @@ void AccountHandler::handle_2fa_setup(const httplib::Request& req, httplib::Resp
         json_error(res, 401, "Not authenticated");
         return;
     }
-    if (!reject_unsafe_request(req, res, /*body_required=*/false)) return;
+    if (!reject_unsafe_request(req, res)) return;
 
     auto account = store_.get_account_by_id(account_id);
     if (!account) {
@@ -1214,6 +1218,18 @@ void AccountHandler::handle_2fa_setup(const httplib::Request& req, httplib::Resp
                    "Two-factor authentication is already enabled. Disable it first.");
         return;
     }
+
+    // The password too: with the session alone, whoever sat down at an open
+    // browser could enrol their own authenticator, and confirming it signs
+    // everyone else out and locks the owner out of their own account.
+    auto body = parse_object(req, res);
+    if (!body) return;
+    auto password = string_field(*body, "password");
+    if (password.empty()) {
+        json_error(res, 400, "Password is required");
+        return;
+    }
+    if (!recheck_password(req, res, *account, password, "Your password is incorrect")) return;
 
     auto secret = bsfchat::generate_totp_secret();
     auto backup_codes = bsfchat::generate_backup_codes(8);
